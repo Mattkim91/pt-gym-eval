@@ -242,7 +242,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="환자평가" />
   <meta name="theme-color" content="#ffffff" />
-  <title>환자 평가 관리 v8.26</title>
+  <title>환자 평가 관리 v8.27</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="apple-touch-icon" href="apple-touch-icon.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png" />
@@ -680,7 +680,7 @@ const maskName=(name)=>{
   return name[0]+"O"+name.slice(2);
 };
 
-const APP_VERSION = "v8.26";
+const APP_VERSION = "v8.27";
 const EVAL_KEYS = ["10mWT","ROM","MMT","BBS","FAC","FGA","FOG-Q","지체장애ROM","메모장","기립경사훈련"];
 const EVAL_COLORS = {
   "10mWT":{ bg:"#e8f4fd", border:"#3b9ede", text:"#1a5f8a", accent:"#3b9ede" },
@@ -1294,14 +1294,24 @@ function PatientListPanel({db,persist,getDb,beforeLeave,onPatientsRemoved,select
 }
 
 // ── 기립경사훈련 테이블 ───────────────────────────────────────────
-const TILT_ANGLES=["0°","20°","30°","40°","45°","50°","60°","70°","80°","Recovery"];
 const TILT_SYMPTOMS=["없음","어지럼증","구토감","창백함","식은땀","실신","두통","흉통","기타"];
 
-// 예전 기록의 "Supine (0°)"는 "0°"로 보여 준다. 저장된 값은 사용자가 각도를 바꿀 때만 새 값으로 바뀐다.
-function tiltAngle(a){ return a==="Supine (0°)"?"0°":a; }
+// 각도는 직접 입력한 그대로 저장하고, 보여 줄 때 숫자만 있으면 °를 붙인다(30 → 30°).
+// 예전 기록의 "Supine (0°)"는 "0°"로, "20°"·"Recovery" 같은 예전 값은 그대로 보여 준다.
+function tiltAngle(a){
+  if(a==="Supine (0°)") return "0°";
+  const t=String(a==null?"":a).trim();
+  return /^\d+(\.\d+)?$/.test(t)?t+"°":t;
+}
+// 숫자와 소수점 하나만 남긴다(쉼표는 소수점으로).
+function tiltNumber(v){
+  const t=String(v).replace(/,/g,".").replace(/[^0-9.]/g,"");
+  const i=t.indexOf(".");
+  return i<0?t:t.slice(0,i+1)+t.slice(i+1).replace(/\./g,"");
+}
 
 function TiltTable({data, onChange, readOnly}){
-  const rows=Array.isArray(data)&&data.length>0 ? data : [{angle:"0°",time:"",sbp:"",dbp:"",hr:"",spo2:"",symptoms:"없음"}];
+  const rows=Array.isArray(data)&&data.length>0 ? data : [{angle:"0",time:"",sbp:"",dbp:"",hr:"",spo2:"",symptoms:"없음"}];
   const setRows=newRows=>{ if(onChange) onChange(newRows); };
   const updateRow=(i,key,val)=>{
     const next=rows.map((r,idx)=>idx===i?{...r,[key]:val}:r);
@@ -1363,18 +1373,19 @@ function TiltTable({data, onChange, readOnly}){
             {/* 헤더: 각도 + 삭제 */}
             <div style={{display:"flex",alignItems:"center",gap:"8px",marginBottom:"10px"}}>
               <div style={{flex:1}}>
-                <label style={labelS}>각도</label>
-                <select value={tiltAngle(row.angle)||""} onChange={e=>updateRow(i,"angle",e.target.value)} style={selS}>
-                  <option value="">선택</option>
-                  {TILT_ANGLES.map(a=><option key={a} value={a}>{a}</option>)}
-                </select>
+                <label style={labelS}>각도(°)</label>
+                {/* 직접 입력. 숫자 키패드를 띄우고, 보기에서는 30 → 30°로 보여 준다. 예전 값(20°, Recovery 등)도 그대로 고칠 수 있다. */}
+                <input style={inpS} type="text" inputMode="decimal" placeholder="예: 30"
+                  value={row.angle==="Supine (0°)"?"0":(row.angle||"")}
+                  onChange={e=>updateRow(i,"angle",e.target.value)}
+                  onKeyDown={e=>{if(e.key==="Enter")e.target.blur();}}/>
               </div>
               <div style={{width:"90px"}}>
                 <label style={labelS}>경과(min)</label>
-                <select value={row.time||""} onChange={e=>updateRow(i,"time",e.target.value)} style={selS}>
-                  <option value="">—</option>
-                  {[1,2,3,4,5,6,7,8,9,10].map(n=><option key={n} value={String(n)}>{n}</option>)}
-                </select>
+                <input style={inpS} type="text" inputMode="decimal" placeholder="—"
+                  value={row.time||""}
+                  onChange={e=>updateRow(i,"time",tiltNumber(e.target.value))}
+                  onKeyDown={e=>{if(e.key==="Enter")e.target.blur();}}/>
               </div>
               {rows.length>1&&(
                 <button onClick={()=>removeRow(i)}
@@ -3282,9 +3293,18 @@ function App(){
             <div style={{display:"flex",flexDirection:"column",gap:"18px"}}>
               <div>
                 <div style={{display:"flex",alignItems:"center",gap:"8px",marginBottom:"8px"}}>
-                  <span style={{background:"#2563eb",color:"#fff",borderRadius:"6px",padding:"2px 9px",fontSize:"12px",fontWeight:700}}>v8.26</span>
-                  <span style={{fontSize:"11px",color:"#94a3b8"}}>2026.11.28</span>
+                  <span style={{background:"#2563eb",color:"#fff",borderRadius:"6px",padding:"2px 9px",fontSize:"12px",fontWeight:700}}>v8.27</span>
+                  <span style={{fontSize:"11px",color:"#94a3b8"}}>2026.12.03</span>
                   <span style={{background:"#dcfce7",color:"#16a34a",borderRadius:"5px",padding:"1px 7px",fontSize:"11px",fontWeight:600}}>최신</span>
+                </div>
+                <ul style={{paddingLeft:"16px",display:"flex",flexDirection:"column",gap:"5px"}}>
+                  <li style={{fontSize:"13px",color:"#334155"}}>기립경사훈련: 각도와 경과 시간을 목록에서 고르지 않고 직접 입력해요</li>
+                </ul>
+              </div>
+              <div>
+                <div style={{display:"flex",alignItems:"center",gap:"8px",marginBottom:"8px"}}>
+                  <span style={{background:"#64748b",color:"#fff",borderRadius:"6px",padding:"2px 9px",fontSize:"12px",fontWeight:700}}>v8.26</span>
+                  <span style={{fontSize:"11px",color:"#94a3b8"}}>2026.11.28</span>
                 </div>
                 <ul style={{paddingLeft:"16px",display:"flex",flexDirection:"column",gap:"5px"}}>
                   <li style={{fontSize:"13px",color:"#334155"}}>기립경사훈련 기록 보기: 각도·시간·BP·HR·SpO2를 한 줄로 보여요. BP는 120/80처럼 합쳐서 보여요</li>
@@ -3466,7 +3486,7 @@ function App(){
               <div style={{fontSize:"13px",color:"#64748b",lineHeight:1.6}}>앱이 업데이트되었어요.<br/>주요 변경사항을 확인해보세요.</div>
             </div>
               <ul style={{paddingLeft:"18px",marginBottom:"20px",display:"flex",flexDirection:"column",gap:"6px"}}>
-              <li style={{fontSize:"13px",color:"#334155"}}>기립경사훈련 기록 보기가 각도·시간·BP·HR·SpO2 한 줄로 바뀌었어요</li>
+              <li style={{fontSize:"13px",color:"#334155"}}>기립경사훈련 각도와 경과 시간을 직접 입력해요</li>
             </ul>
             <div style={{display:"flex",gap:"8px"}}>
               <button onClick={()=>{setShowUpdateBanner(false);localStorage.setItem("pt_seen_version",APP_VERSION);setShowReleaseNotes(true);}} style={{flex:1,background:"#f1f5f9",color:"#475569",border:"none",borderRadius:"10px",padding:"11px",fontSize:"13px",fontWeight:600,cursor:"pointer"}}>자세히 보기</button>
@@ -3538,7 +3558,7 @@ function EvalForm({template,col,initialData,onSave,dirtyRef,leaveRef,useConfirm,
       else if(f.type==="fogq_full") init[f.id]=FOGQ_ITEMS.map(()=>null);
       else if(f.type==="rom_table") init[f.id]={};
       else if(f.type==="disrom_table") init[f.id]={};
-      else if(f.type==="tilt_table") init[f.id]=[{angle:"0°",time:"",sbp:"",dbp:"",hr:"",spo2:"",symptoms:"없음"}];
+      else if(f.type==="tilt_table") init[f.id]=[{angle:"0",time:"",sbp:"",dbp:"",hr:"",spo2:"",symptoms:"없음"}];
       else if(f.type==="date") init[f.id]=todayStr;
       else if(f.type==="toggle") init[f.id]=f.id==="test_failure"?"":f.options?.[0]||"";
       else init[f.id]="";
@@ -4285,7 +4305,7 @@ function EvalForm({template,col,initialData,onSave,dirtyRef,leaveRef,useConfirm,
         }
 
         if(field.type==="tilt_table"){
-          const tiltData=fd["_tilt"]||[{angle:"0°",time:"",sbp:"",dbp:"",hr:"",spo2:"",symptoms:"없음"}];
+          const tiltData=fd["_tilt"]||[{angle:"0",time:"",sbp:"",dbp:"",hr:"",spo2:"",symptoms:"없음"}];
           return(
             <div key={field.id}>
               <TiltTable
