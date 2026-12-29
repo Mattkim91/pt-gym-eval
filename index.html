@@ -46,7 +46,7 @@
     function ptRank(s){
       if(!s) return 0;
       if(s.rv==="eval-form") return 3;
-      if(s.rv==="eval-history"||s.rv==="date-view") return 2;
+      if(s.rv==="eval-history"||s.rv==="eval-view"||s.rv==="date-view") return 2;
       if(s.mobileView==="content"||s.patientId) return 1;
       return 0;
     }
@@ -79,9 +79,9 @@
     // 하단 뒤로 버튼 history로 세지 않고 활동을 종료한다.
     // 그래서 가드마다 해시(#pt1, #pt2)를 바꿔 실제 히스토리 항목으로 만든다.
     // 페이지를 열 때(사용자 동작 없이) 넣은 항목은 무시되므로, 첫 터치/키 입력에서 쌓는다.
-    // 폼 → 기록 → 항목 → 목록 → 종료확인까지 한 번씩 막을 깊이.
+    // 폼 → 열람 → 기록 → 항목 → 목록 → 종료확인까지 한 번씩 막을 깊이.
     // 사용자 동작 한 번에 해시를 여러 개 넣는다. WebAPK은 그중 실제 주소가 바뀐 항목만 뒤로가기로 센다.
-    var PT_GUARD_MAX=4;
+    var PT_GUARD_MAX=5;
     var ptGuard=0;
     // v8.8이 남겨 둔 종료 표시는 다음 실행의 가드를 막으므로 지운다.
     try{ sessionStorage.removeItem("pt_exit_pending"); }catch(e){}
@@ -242,7 +242,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="환자평가" />
   <meta name="theme-color" content="#ffffff" />
-  <title>환자 평가 관리 v8.27</title>
+  <title>환자 평가 관리 v8.28</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="apple-touch-icon" href="apple-touch-icon.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png" />
@@ -680,7 +680,7 @@ const maskName=(name)=>{
   return name[0]+"O"+name.slice(2);
 };
 
-const APP_VERSION = "v8.27";
+const APP_VERSION = "v8.28";
 const EVAL_KEYS = ["10mWT","ROM","MMT","BBS","FAC","FGA","FOG-Q","지체장애ROM","메모장","기립경사훈련"];
 const EVAL_COLORS = {
   "10mWT":{ bg:"#e8f4fd", border:"#3b9ede", text:"#1a5f8a", accent:"#3b9ede" },
@@ -694,6 +694,126 @@ const EVAL_COLORS = {
   "메모장":     { bg:"#f0fdfa", border:"#0d9488", text:"#134e4a", accent:"#0d9488" },
   "기립경사훈련":{ bg:"#fff7ed", border:"#c2410c", text:"#7c2d12", accent:"#c2410c" },
 };
+
+// ── 문항형 평가: 빈 문항과 결과 변화 ──────────────────────────────
+const SCORED_EVALS={
+  BBS:    {items:"_bbs",  total:"bbs_total",  list:BBS_ITEMS},
+  FGA:    {items:"_fga",  total:"fga_total",  list:FGA_ITEMS},
+  "FOG-Q":{items:"_fogq", total:"fogq_total", list:FOGQ_ITEMS},
+};
+// 문항 몇 개를 골랐는지. 문항형 평가가 아니거나 문항 값이 없는 기록이면 null.
+function scoreProgress(evalKey,data){
+  const conf=SCORED_EVALS[evalKey];
+  if(!conf||!data||!Array.isArray(data[conf.items])) return null;
+  const scores=data[conf.items],missing=[];
+  conf.list.forEach((_,i)=>{ const v=scores[i]; if(v===null||v===undefined||v==="") missing.push(i); });
+  return {count:conf.list.length, filled:conf.list.length-missing.length, missing};
+}
+// 빈 문항이 있을 때만 "3/14 문항"처럼 쓴다.
+function partialLabel(evalKey,data){
+  const p=scoreProgress(evalKey,data);
+  return p&&p.missing.length?`${p.filled}/${p.count} 문항`:"";
+}
+// [1,4,5,6] → "2, 5~7" (0부터 센 순서를 문항 번호로)
+function itemRanges(idx){
+  const out=[];
+  for(let i=0;i<idx.length;i++){
+    let j=i;
+    while(j+1<idx.length&&idx[j+1]===idx[j]+1) j++;
+    out.push(j===i?`${idx[i]+1}`:j===i+1?`${idx[i]+1}, ${idx[j]+1}`:`${idx[i]+1}~${idx[j]+1}`);
+    i=j;
+  }
+  return out.join(", ");
+}
+// 날짜순(예전 → 최근) 결과 변화. recs는 최근 것부터 온다.
+// 빈 문항이 있는 총점은 비교에서 빼고, 10mWT는 검사 종류(Maximum/Comfortable)가 다르면 따로 비교한다.
+function evalTrend(evalKey,recs){
+  const groups={};
+  let skipped=0;
+  const add=(label,rec,value,text)=>{ (groups[label]=groups[label]||[]).push({id:rec.id,date:rec.data.date,value,text}); };
+  recs.slice().reverse().forEach(rec=>{
+    const d=rec.data||{};
+    if(!d.date) return;
+    if(SCORED_EVALS[evalKey]){
+      const p=scoreProgress(evalKey,d);
+      if(!p) return;
+      if(p.missing.length){ skipped++; return; }
+      const total=d[SCORED_EVALS[evalKey].items].reduce((s,v)=>s+(parseInt(v)||0),0);
+      add("",rec,total,String(total));
+    }else if(evalKey==="10mWT"){
+      const speed=parseFloat(d.speed);
+      if(d.test_failure==="Test failure"||!Number.isFinite(speed)||speed<=0) return;
+      const shown=speed.toFixed(2);
+      add(d.speed_type||"",rec,parseFloat(shown),shown);
+    }else if(evalKey==="FAC"){
+      const v=String(d.score??"");
+      if(/^[0-5]$/.test(v)) add("",rec,Number(v),v);
+    }
+  });
+  return {
+    skipped,
+    unit:evalKey==="10mWT"?"m/s":"점",
+    digits:evalKey==="10mWT"?2:0,
+    groups:Object.keys(groups).filter(k=>groups[k].length>1).map(k=>({label:k,points:groups[k]})),
+  };
+}
+
+// ── 파일 백업 날짜 ────────────────────────────────────────────────
+// 앱 안 복사본(pt_eval_backup_*)은 기기와 함께 사라지므로, 파일로 내보낸 시각만 "파일 백업"으로 보여 준다.
+const FILE_BACKUP_KEY="pt_eval_file_backup_at";
+const BACKUP_SNOOZE_KEY="pt_eval_backup_snooze";
+const BACKUP_REMIND_DAYS=7, BACKUP_SNOOZE_DAYS=3;
+function readTimeKey(k){
+  try{ const t=Date.parse(localStorage.getItem(k)||""); return Number.isFinite(t)?t:null; }catch(e){ return null; }
+}
+// 달력 날짜로 며칠 전인지. 오늘이면 0.
+function daysSince(t){
+  const day=x=>{ const d=new Date(x); return Date.UTC(d.getFullYear(),d.getMonth(),d.getDate()); };
+  return Math.round((day(Date.now())-day(t))/86400000);
+}
+// needed: 마지막 파일 백업(없으면 첫 등록) 뒤 7일이 지났고, 그 사이 바뀐 기록이 있을 때만 true.
+function backupStatus(db,fileAt){
+  let first=Infinity,last=0;
+  const see=t=>{ const n=new Date(t).getTime(); if(n>0){ if(n<first) first=n; if(n>last) last=n; } };
+  db.patients.forEach(p=>{
+    if(p.createdAt) see(p.createdAt);
+    EVAL_KEYS.forEach(k=>(db.records[p.id]?.[k]||[]).forEach(r=>{ if(r.savedAt) see(r.savedAt); }));
+  });
+  const base=fileAt!=null?fileAt:first;
+  const days=Number.isFinite(base)?daysSince(base):0;
+  const changed=fileAt==null?db.patients.length>0:last>fileAt;
+  return {fileAt, days, needed:db.patients.length>0&&changed&&days>=BACKUP_REMIND_DAYS};
+}
+function backupLabel(fileAt){
+  if(fileAt==null) return "파일 백업 없음";
+  const days=daysSince(fileAt);
+  const time=new Date(fileAt).toLocaleTimeString("ko-KR",{hour:"2-digit",minute:"2-digit"});
+  return "파일 백업 "+(days<=0?`오늘 ${time}`:days===1?`어제 ${time}`:`${days}일 전`);
+}
+
+// 타이머가 도는 동안 화면이 저절로 꺼지지 않게 한다. 지원하지 않는 기기에서는 아무 일도 하지 않는다.
+function useWakeLock(active){
+  useEffect(()=>{
+    if(!active||!("wakeLock" in navigator)) return;
+    let lock=null,done=false;
+    // 다른 앱에 다녀오면 시스템이 풀어 버리므로, 돌아올 때마다 다시 요청한다.
+    const ask=async()=>{
+      if(done||document.visibilityState!=="visible"||(lock&&!lock.released)) return;
+      try{
+        const next=await navigator.wakeLock.request("screen");
+        if(done||(lock&&!lock.released)) next.release().catch(()=>{});
+        else lock=next;
+      }catch(e){}
+    };
+    ask();
+    document.addEventListener("visibilitychange",ask);
+    return()=>{
+      done=true;
+      document.removeEventListener("visibilitychange",ask);
+      if(lock) lock.release().catch(()=>{});
+    };
+  },[active]);
+}
 
 // 화면의 #번호는 표시용이다. 기록은 patient.id(기기마다 다른 고유값)에만 붙인다.
 function newPatientId(){
@@ -986,8 +1106,15 @@ const S={
 
 const IcoPencil=()=><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>;
 
-function PatientListPanel({db,persist,getDb,beforeLeave,onPatientsRemoved,selectedPatient,onSelect,useConfirm,dismissRef}){
+function PatientListPanel({db,persist,getDb,beforeLeave,onPatientsRemoved,selectedPatient,onSelect,useConfirm,dismissRef,backup,onFileBackup}){
   const [search,setSearch]=useState("");
+  const [snoozedAt,setSnoozedAt]=useState(()=>readTimeKey(BACKUP_SNOOZE_KEY));
+  const showBackupNotice=backup.needed&&(snoozedAt==null||daysSince(snoozedAt)>=BACKUP_SNOOZE_DAYS);
+  const snoozeBackup=()=>{
+    const now=new Date();
+    try{ localStorage.setItem(BACKUP_SNOOZE_KEY,now.toISOString()); }catch(e){}
+    setSnoozedAt(now.getTime());
+  };
   const [backupMsg,setBackupMsg]=useState("");
   const [sortKey,setSortKey]=useState("date");
   const [sortAsc,setSortAsc]=useState(false);
@@ -1037,6 +1164,7 @@ function PatientListPanel({db,persist,getDb,beforeLeave,onPatientsRemoved,select
       document.body.appendChild(a);
       a.click();
       setTimeout(()=>{URL.revokeObjectURL(url);document.body.removeChild(a);},1000);
+      onFileBackup(now);
       setBackupMsg(`✅ "${fname}" 이름으로 다운로드 폴더에 저장됐어요.`);
       setTimeout(()=>setBackupMsg(""),4000);
       return;
@@ -1048,6 +1176,7 @@ function PatientListPanel({db,persist,getDb,beforeLeave,onPatientsRemoved,select
       const file=new File([blob],fname,{type:"application/json"});
       if(navigator.share&&navigator.canShare&&navigator.canShare({files:[file]})){
         await navigator.share({title:"환자평가 백업",files:[file]});
+        onFileBackup(now);
         setBackupMsg(`✅ "${fname}" 공유 완료. 파일 앱에서 확인하세요.`);
         setTimeout(()=>setBackupMsg(""),4000);
         return;
@@ -1190,6 +1319,16 @@ function PatientListPanel({db,persist,getDb,beforeLeave,onPatientsRemoved,select
         </button>
       )}
     </div>
+    {showBackupNotice&&(
+      <div id="backup-notice" style={{flexShrink:0,background:"#fffbeb",borderBottom:"1.5px solid #fcd34d",padding:"10px 14px",display:"flex",alignItems:"center",gap:"8px"}}>
+        <div style={{flex:1,minWidth:0}}>
+          <div style={{fontSize:"13px",fontWeight:700,color:"#92400e"}}>{backup.fileAt==null?"파일로 백업한 기록이 없어요":`파일로 백업한 지 ${backup.days}일 지났어요`}</div>
+          <div style={{fontSize:"11px",color:"#a16207",marginTop:"2px",lineHeight:1.4}}>폰을 잃어버리거나 앱 데이터를 지우면 기록이 사라져요</div>
+        </div>
+        <button onClick={snoozeBackup} style={{flexShrink:0,background:"none",border:"none",padding:"9px 4px",fontSize:"12px",fontWeight:600,color:"#a16207",cursor:"pointer"}}>나중에</button>
+        <button onClick={exportBackup} style={{flexShrink:0,background:"#d97706",border:"none",borderRadius:"9px",padding:"9px 12px",fontSize:"12px",fontWeight:700,color:"#fff",cursor:"pointer"}}>지금 백업</button>
+      </div>
+    )}
     <div className="panel-scroll" style={{flex:1}} ref={scrollRef}><div className="pad-sm">
 
 
@@ -1512,6 +1651,8 @@ function buildPrintHtml(patient, date, items, templates){
       </div>
       <div style="padding:12px 14px;font-size:13px;color:#334155;">`;
 
+    const partial=partialLabel(key,rec.data);
+    const partialHtml=partial?`<span style="font-size:12px;font-weight:700;color:#dc2626;margin-left:6px;">(${partial}만 입력)</span>`:"";
     tmpl.fields.filter(f=>f.id!=="date").forEach(field=>{
       const val=field.id==="speed"?showSpeed(rec.data[field.id]):rec.data[field.id];
       if(field.type==="fac_select"){
@@ -1588,7 +1729,7 @@ function buildPrintHtml(patient, date, items, templates){
         body+=`<div style="background:#f3eeff;padding:8px 12px;border-radius:8px;border:1.5px solid #8b5cf6;margin-bottom:8px;">
           <span style="font-weight:700;color:#4c1d95;font-size:13px;">BBS 총점 </span>
           <span style="font-size:20px;font-weight:800;color:#8b5cf6;">${total}</span>
-          <span style="color:#94a3b8;font-size:12px;"> / 56</span>
+          <span style="color:#94a3b8;font-size:12px;"> / 56</span>${partialHtml}
         </div>
         <div style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:4px;">`;
         BBS_ITEMS.forEach((item,ri)=>{
@@ -1602,7 +1743,7 @@ function buildPrintHtml(patient, date, items, templates){
         body+=`<div style="background:#f0fdf4;padding:8px 12px;border-radius:8px;border:1.5px solid #16a34a;margin-bottom:8px;">
           <span style="font-weight:700;color:#14532d;font-size:13px;">FGA 총점 </span>
           <span style="font-size:20px;font-weight:800;color:#16a34a;">${total}</span>
-          <span style="color:#94a3b8;font-size:12px;"> / 30</span>
+          <span style="color:#94a3b8;font-size:12px;"> / 30</span>${partialHtml}
         </div>
         <div style="display:flex;flex-direction:column;gap:3px;margin-bottom:4px;">`;
         FGA_ITEMS.forEach((item,ri)=>{
@@ -1610,8 +1751,8 @@ function buildPrintHtml(patient, date, items, templates){
           const opt=s!==null&&s!==undefined?item.opts.find(([v])=>v===s):null;
           const grade=opt?opt[1].split(" - ")[0]:"미선택";
           body+=`<div style="font-size:11px;padding:4px 10px;border-radius:6px;background:#f0fdf4;border:1px solid #bbf7d0;">
-            <span style="font-weight:700;color:#16a34a;margin-right:6px;">${ri+1}. ${s}점</span>
-            <span style="color:#334155;">${grade}</span>
+            <span style="font-weight:700;color:#16a34a;margin-right:6px;">${ri+1}. ${opt?s+"점":"미선택"}</span>
+            <span style="color:#334155;">${opt?grade:"—"}</span>
           </div>`;
         });
         body+=`</div>`;
@@ -1621,7 +1762,7 @@ function buildPrintHtml(patient, date, items, templates){
         body+=`<div style="background:#fef3f2;padding:8px 12px;border-radius:8px;border:1.5px solid #f97316;margin-bottom:8px;">
           <span style="font-weight:700;color:#7c2d12;font-size:13px;">FOG-Q 총점 </span>
           <span style="font-size:20px;font-weight:800;color:#f97316;">${total}</span>
-          <span style="color:#94a3b8;font-size:12px;"> / 24</span>
+          <span style="color:#94a3b8;font-size:12px;"> / 24</span>${partialHtml}
         </div>
         <div style="display:flex;flex-direction:column;gap:3px;margin-bottom:4px;">`;
         FOGQ_ITEMS.forEach((item,ri)=>{
@@ -2049,6 +2190,8 @@ function RecordSummary({evalKey,data,col,templates}){
   if(!data) return null;
   const tmpl=templates[evalKey];
   if(!tmpl) return null;
+  const partial=partialLabel(evalKey,data);
+  const partialNote=partial?<span style={{fontSize:"11px",color:"#dc2626",fontWeight:700}}> {partial}</span>:null;
 
   return(
     <div style={{display:"flex",flexDirection:"column",gap:"6px"}}>
@@ -2211,7 +2354,7 @@ function RecordSummary({evalKey,data,col,templates}){
             <div key={field.id} style={{background:"#f0fdf4",border:"1.5px solid #86efac",borderRadius:"12px",padding:"12px 14px"}}>
               <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:"10px"}}>
                 <span style={{fontSize:"12px",fontWeight:800,color:"#14532d"}}>📋 FGA 답안 요약</span>
-                <span style={{fontSize:"16px",fontWeight:800,color:"#16a34a"}}>총 {total}점 <span style={{fontSize:"11px",color:"#94a3b8",fontWeight:400}}>/ 30</span></span>
+                <span style={{fontSize:"16px",fontWeight:800,color:"#16a34a"}}>총 {total}점 <span style={{fontSize:"11px",color:"#94a3b8",fontWeight:400}}>/ 30</span>{partialNote}</span>
               </div>
               {rows.map((row,ri)=>(
                 <div key={ri} style={{display:"flex",gap:"6px",marginBottom:ri<1?"8px":"0"}}>
@@ -2266,7 +2409,7 @@ function RecordSummary({evalKey,data,col,templates}){
             <div key={field.id} style={{background:"#f3eeff",border:"1.5px solid #c4b5fd",borderRadius:"12px",padding:"12px 14px"}}>
               <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:"10px"}}>
                 <span style={{fontSize:"12px",fontWeight:800,color:"#4c1d95"}}>📋 BBS 답안 요약</span>
-                <span style={{fontSize:"16px",fontWeight:800,color:"#8b5cf6"}}>총 {total}점 <span style={{fontSize:"11px",color:"#94a3b8",fontWeight:400}}>/ 56</span></span>
+                <span style={{fontSize:"16px",fontWeight:800,color:"#8b5cf6"}}>총 {total}점 <span style={{fontSize:"11px",color:"#94a3b8",fontWeight:400}}>/ 56</span>{partialNote}</span>
               </div>
               {rows.map((row,ri)=>(
                 <div key={ri} style={{display:"flex",gap:"6px",marginBottom:ri<2?"8px":"0"}}>
@@ -2298,7 +2441,7 @@ function RecordSummary({evalKey,data,col,templates}){
             <div key={field.id} style={{background:"#f0fdf4",border:"1.5px solid #86efac",borderRadius:"12px",padding:"12px 14px"}}>
               <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:"10px"}}>
                 <span style={{fontSize:"12px",fontWeight:800,color:"#14532d"}}>📋 FGA 답안 요약</span>
-                <span style={{fontSize:"16px",fontWeight:800,color:"#16a34a"}}>총 {total}점 <span style={{fontSize:"11px",color:"#94a3b8",fontWeight:400}}>/ 30</span></span>
+                <span style={{fontSize:"16px",fontWeight:800,color:"#16a34a"}}>총 {total}점 <span style={{fontSize:"11px",color:"#94a3b8",fontWeight:400}}>/ 30</span>{partialNote}</span>
               </div>
               {rows.map((row,ri)=>(
                 <div key={ri} style={{display:"flex",gap:"6px",marginBottom:ri<1?"8px":"0"}}>
@@ -2329,7 +2472,7 @@ function RecordSummary({evalKey,data,col,templates}){
             <div key={field.id} style={{background:"#fef3f2",border:"1.5px solid #fdba74",borderRadius:"12px",padding:"12px 14px"}}>
               <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:"10px"}}>
                 <span style={{fontSize:"12px",fontWeight:800,color:"#7c2d12"}}>📋 FOG-Q 답안 요약</span>
-                <span style={{fontSize:"16px",fontWeight:800,color:"#f97316"}}>총 {total}점 <span style={{fontSize:"11px",color:"#94a3b8",fontWeight:400}}>/ 24</span></span>
+                <span style={{fontSize:"16px",fontWeight:800,color:"#f97316"}}>총 {total}점 <span style={{fontSize:"11px",color:"#94a3b8",fontWeight:400}}>/ 24</span>{partialNote}</span>
               </div>
               <div style={{display:"flex",gap:"6px"}}>
                 {FOGQ_ITEMS.map((_,idx)=>{
@@ -2389,6 +2532,66 @@ function RecordSummary({evalKey,data,col,templates}){
   );
 }
 
+// 열람 화면에서 문항마다 고른 점수와 내용을 보여 준다.
+function ScoreDetail({evalKey,data,col}){
+  const conf=SCORED_EVALS[evalKey];
+  if(!conf||!scoreProgress(evalKey,data)) return null;
+  return(
+    <div style={{display:"flex",flexDirection:"column",gap:"6px",marginTop:"12px"}}>
+      {conf.list.map((item,i)=>{
+        const s=data[conf.items][i];
+        const opt=s===null||s===undefined||s===""?null:item.opts.find(([v])=>String(v)===String(s));
+        return(
+          <div key={i} style={{display:"flex",gap:"10px",alignItems:"flex-start",padding:"9px 10px",borderRadius:"8px",border:`1.5px solid ${opt?"#e2e8f0":"#fecaca"}`,background:opt?"#fff":"#fef2f2"}}>
+            <span style={{minWidth:"26px",height:"26px",borderRadius:"50%",display:"flex",alignItems:"center",justifyContent:"center",fontWeight:800,fontSize:"13px",flexShrink:0,background:opt?col.accent:"#fff",color:opt?"#fff":"#dc2626",border:`1.5px solid ${opt?col.accent:"#fca5a5"}`}}>{opt?s:"–"}</span>
+            <div style={{minWidth:0}}>
+              <div style={{fontSize:"13px",fontWeight:700,color:"#1e293b",lineHeight:1.4}}>{item.label}</div>
+              <div style={{fontSize:"12px",color:opt?"#64748b":"#dc2626",lineHeight:1.5,marginTop:"1px"}}>{opt?opt[1]:"입력하지 않은 문항"}</div>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+// 기록 목록 위의 결과 변화. 비교할 기록이 두 개 이상일 때만 나온다.
+const TREND_MAX=5;
+function TrendCard({evalKey,recs,col}){
+  const trend=evalTrend(evalKey,recs);
+  if(!trend.groups.length) return null;
+  const shortDate=d=>{ const [y,m,day]=String(d).split("-"); return day?`${y.slice(2)}.${Number(m)}.${Number(day)}`:d; };
+  return(
+    <div id="trend-card" style={{background:"#fff",border:`1.5px solid ${col.border}`,borderRadius:"12px",padding:"12px 14px",marginBottom:"12px",display:"flex",flexDirection:"column",gap:"12px"}}>
+      {trend.groups.map(g=>{
+        const shown=g.points.slice(-TREND_MAX);
+        const diff=g.points[g.points.length-1].value-g.points[g.points.length-2].value;
+        const diffText=Math.abs(diff)<1e-9?"지난번과 같음":`지난번보다 ${diff>0?"+":"−"}${Math.abs(diff).toFixed(trend.digits)}${trend.unit}`;
+        return(
+          <div key={g.label}>
+            <div style={{display:"flex",justifyContent:"space-between",alignItems:"baseline",gap:"8px",marginBottom:"8px"}}>
+              <span style={{fontSize:"12px",fontWeight:700,color:"#64748b"}}>{evalKey==="10mWT"?`속도 변화 (m/s)${g.label?" · "+g.label.replace(" speed",""):""}`:"점수 변화"}</span>
+              <span style={{fontSize:"12px",fontWeight:700,color:"#1e293b",flexShrink:0}}>{diffText}</span>
+            </div>
+            <div style={{display:"flex",alignItems:"flex-start",flexWrap:"wrap",rowGap:"6px"}}>
+              {shown.map((p,i)=>(
+                <React.Fragment key={p.id}>
+                  {(i>0||g.points.length>shown.length)&&<span style={{color:"#94a3b8",fontSize:"13px",lineHeight:"22px",padding:"0 5px"}}>→</span>}
+                  <span style={{textAlign:"center"}}>
+                    <span style={{display:"block",fontSize:"16px",lineHeight:"22px",fontWeight:800,color:i===shown.length-1?col.accent:"#475569"}}>{p.text}</span>
+                    <span style={{display:"block",fontSize:"10px",color:"#94a3b8",whiteSpace:"nowrap"}}>{shortDate(p.date)}</span>
+                  </span>
+                </React.Fragment>
+              ))}
+            </div>
+          </div>
+        );
+      })}
+      {trend.skipped>0&&<div style={{fontSize:"11px",color:"#94a3b8"}}>빈 문항이 있는 기록 {trend.skipped}건은 빼고 비교했어요</div>}
+    </div>
+  );
+}
+
 function ContentPanel({db,persist,getDb,patient,isTablet,onBackToList,goBackRef,leaveFormRef,directNavRef,useConfirm,showToast,initialNav,onScreen,requestBackRef,onDraft}){
   const bootRef=React.useRef(undefined);
   if(bootRef.current===undefined){
@@ -2398,13 +2601,19 @@ function ContentPanel({db,persist,getDb,patient,isTablet,onBackToList,goBackRef,
   const boot=bootRef.current;
   const bootDraftLive=!!(boot&&boot.dirty&&boot.draft&&typeof boot.draft==="object"&&boot.ek);
   const [tab,setTab]=useState(boot&&boot.tab==="date"?"date":"item");
-  const [rv,setRv]=useState(bootDraftLive?"eval-form":(boot&&boot.rv&&boot.rv!=="date-view"?boot.rv:"eval-select"));
-  const [ek,setEk]=useState(boot&&boot.ek?boot.ek:null);
+  // editRec: 열람(eval-view)하거나 수정(eval-form)하는 기록. 새 기록이면 null.
   const [editRec,setEditRec]=useState(()=>{
-    if(!boot||boot.rv!=="eval-form"||!boot.ek||!patient||boot.editRecId==null) return null;
+    if(!boot||(boot.rv!=="eval-form"&&boot.rv!=="eval-view")||!boot.ek||!patient||boot.editRecId==null) return null;
     const list=(db.records[patient.id]||{})[boot.ek]||[];
     return list.find(r=>r.id===boot.editRecId)||null;
   });
+  const [rv,setRv]=useState(()=>{
+    if(bootDraftLive) return "eval-form";
+    if(!boot||!boot.rv||boot.rv==="date-view") return "eval-select";
+    if(boot.rv==="eval-view"&&!editRec) return boot.ek?"eval-history":"eval-select";
+    return boot.rv;
+  });
+  const [ek,setEk]=useState(boot&&boot.ek?boot.ek:null);
   const restoredDraft=bootDraftLive?boot.draft:null;
   const [bootDraft,setBootDraft]=useState(restoredDraft);
   useEffect(()=>{ if(rv!=="eval-form"&&bootDraft) setBootDraft(null); },[rv,bootDraft]);
@@ -2459,14 +2668,16 @@ function ContentPanel({db,persist,getDb,patient,isTablet,onBackToList,goBackRef,
   // goBack: useEffect로 매 렌더 후 즉시 동기화 (가장 안정적)
   const goBackLatest=React.useRef(null);
   // 폼을 닫고, 들어온 곳(항목별 기록 또는 날짜별 모아보기)으로 돌아간다.
-  const closeForm=()=>{
+  // toView: 저장하지 않고 닫을 때, 열람 화면에서 들어온 기록이면 그 열람 화면으로 돌아간다.
+  const closeForm=(toView)=>{
     const toDate=tab==="date";
-    const nextRv=toDate?"eval-select":"eval-history";
+    const keepRec=!toDate&&toView&&editRec?editRec:null;
+    const nextRv=toDate?"eval-select":keepRec?"eval-view":"eval-history";
     const nextEk=toDate?null:ek;
-    setEditRec(null);
+    setEditRec(keepRec);
     setEk(nextEk);
     setRv(nextRv);
-    emitScreen({rv:nextRv, ek:nextEk, editRecId:null, dropDraft:true}, "user");
+    emitScreen({rv:nextRv, ek:nextEk, editRecId:keepRec?keepRec.id:null, dropDraft:true}, "user");
   };
   // 폼을 떠나기 전 처리. "stay": 머문다, "saved": 자동저장하고 닫음, "clean"/"discard": 저장 없이 떠나도 됨
   const leaveForm=async()=>{
@@ -2480,7 +2691,10 @@ function ContentPanel({db,persist,getDb,patient,isTablet,onBackToList,goBackRef,
       const r=await leaveForm();
       if(r==="stay"||r==="saved") return true;
       evalFormDirtyRef.current=false;
-      closeForm();
+      closeForm(true);
+      return true;
+    } else if(rv==="eval-view"){
+      navTo("eval-history",{editRec:null});
       return true;
     } else if(rv==="eval-history"){
       setEk(null);setRv("eval-select");
@@ -2547,11 +2761,15 @@ function ContentPanel({db,persist,getDb,patient,isTablet,onBackToList,goBackRef,
         <span style={{fontSize:"13px",fontWeight:600,color:"#475569"}}>{editRec?"수정":"신규"}</span>
       </span>
     );
-    if(ek&&rv==="eval-history") return(
+    if(ek&&(rv==="eval-history"||rv==="eval-view")) return(
       <span style={{display:"flex",alignItems:"center",gap:"5px",flexWrap:"nowrap"}}>
         {base}
         <span style={{color:"#94a3b8",fontSize:"13px"}}>›</span>
         <span style={{background:col?.bg,color:col?.accent,border:`1.5px solid ${col?.border}`,borderRadius:"6px",padding:"1px 7px",fontSize:"13px",fontWeight:700,whiteSpace:"nowrap"}}>{ek}</span>
+        {rv==="eval-view"&&<>
+          <span style={{color:"#94a3b8",fontSize:"13px"}}>›</span>
+          <span style={{fontSize:"13px",fontWeight:600,color:"#475569",whiteSpace:"nowrap"}}>열람</span>
+        </>}
       </span>
     );
     return base;
@@ -2659,17 +2877,19 @@ function ContentPanel({db,persist,getDb,patient,isTablet,onBackToList,goBackRef,
             </div>
           ):(
             <div style={{display:"flex",flexDirection:"column",gap:"8px"}}>
+              <TrendCard evalKey={ek} recs={getRecs(ek)} col={EVAL_COLORS[ek]}/>
               {getRecs(ek).map(rec=>{
                 const col=EVAL_COLORS[ek];
+                const partial=partialLabel(ek,rec.data);
                 const extra=ek==="BBS"&&rec.data?.bbs_total!==undefined?` · BBS ${rec.data.bbs_total}점`:ek==="FGA"&&rec.data?.fga_total!==undefined?` · FGA ${rec.data.fga_total}점`:ek==="FOG-Q"&&rec.data?.fogq_total!==undefined?` · FOG-Q ${rec.data.fogq_total}점`:ek==="10mWT"&&rec.data?.avg?` · 평균 ${rec.data.avg}초 (${showSpeed(rec.data.speed)||"—"}m/s)`:ek==="FAC"&&rec.data?.score!==undefined&&rec.data?.score!==""?` · FAC ${rec.data.score}점`:"";
                 return(
-                  <div key={rec.id} onClick={()=>{navTo("eval-form",{editRec:rec});}} style={{background:"#fff",border:"1.5px solid #e2e8f0",borderLeft:`4px solid ${EVAL_COLORS[ek].accent}`,borderRadius:"10px",padding:"12px 14px",display:"flex",justifyContent:"space-between",alignItems:"center",flexWrap:"wrap",gap:"8px",cursor:"pointer"}}>
+                  <div key={rec.id} onClick={()=>{navTo("eval-view",{editRec:rec});}} style={{background:"#fff",border:"1.5px solid #e2e8f0",borderLeft:`4px solid ${EVAL_COLORS[ek].accent}`,borderRadius:"10px",padding:"12px 14px",display:"flex",justifyContent:"space-between",alignItems:"center",flexWrap:"wrap",gap:"8px",cursor:"pointer"}}>
                     <div>
-                      <div style={{fontSize:"13px",fontWeight:700,color:col.accent}}>검사일: {rec.data?.date||"미기재"}{extra}</div>
+                      <div style={{fontSize:"13px",fontWeight:700,color:col.accent}}>검사일: {rec.data?.date||"미기재"}{extra}{partial&&<span style={{color:"#dc2626"}}> ({partial})</span>}</div>
                       <div style={{fontSize:"11px",color:"#94a3b8",marginTop:"2px"}}>{new Date(rec.savedAt).toLocaleString("ko-KR")}</div>
                     </div>
                     <div style={{display:"flex",gap:"7px",alignItems:"center"}}>
-                      <button style={{background:"none",border:`1.5px solid ${col.accent}`,borderRadius:"7px",padding:"5px 12px",fontSize:"12px",fontWeight:600,cursor:"pointer",color:col.accent}} onClick={e=>{e.stopPropagation();navTo("eval-form",{editRec:rec});}}>열람/수정</button>
+                      <button style={{background:"none",border:`1.5px solid ${col.accent}`,borderRadius:"7px",padding:"5px 12px",fontSize:"12px",fontWeight:600,cursor:"pointer",color:col.accent}} onClick={e=>{e.stopPropagation();navTo("eval-view",{editRec:rec});}}>열람</button>
                       <button style={S.delBtn} onClick={e=>{e.stopPropagation();delRec(ek,rec.id,rec.data?.date);}}><IcoTrash/></button>
                     </div>
                   </div>
@@ -2692,8 +2912,30 @@ function ContentPanel({db,persist,getDb,patient,isTablet,onBackToList,goBackRef,
           </>
         )}
 
+        {rv==="eval-view"&&ek&&(()=>{
+          const col=EVAL_COLORS[ek];
+          const rec=editRec&&((db.records[patient.id]||{})[ek]||[]).find(r=>r.id===editRec.id);
+          if(!rec) return <div style={{...S.formCard,textAlign:"center",color:"#94a3b8",fontSize:"13px"}}>기록을 찾을 수 없습니다.</div>;
+          return(
+            <>
+              <div id="record-view" style={{...S.formCard,marginBottom:"100px"}}>
+                <div style={{display:"flex",justifyContent:"space-between",alignItems:"baseline",gap:"8px",flexWrap:"wrap",marginBottom:"12px"}}>
+                  <span style={{fontSize:"15px",fontWeight:800,color:col.accent}}>검사일: {rec.data?.date||"미기재"}</span>
+                  <span style={{fontSize:"11px",color:"#94a3b8"}}>저장 {new Date(rec.savedAt).toLocaleString("ko-KR",{dateStyle:"short",timeStyle:"short"})}</span>
+                </div>
+                <RecordSummary evalKey={ek} data={rec.data} col={col} templates={db.templates}/>
+                <ScoreDetail evalKey={ek} data={rec.data} col={col}/>
+              </div>
+              <button id="record-edit" onClick={()=>navTo("eval-form",{editRec:rec})}
+                style={{position:"fixed",right:"20px",bottom:"24px",zIndex:500,display:"flex",alignItems:"center",gap:"6px",background:col.accent,border:"none",borderRadius:"28px",padding:"13px 24px",fontSize:"14px",fontWeight:700,color:"#fff",cursor:"pointer",boxShadow:"0 4px 16px rgba(0,0,0,0.2)",WebkitTapHighlightColor:"transparent"}}>
+                <IcoPencil/> 수정
+              </button>
+            </>
+          );
+        })()}
+
         {rv==="eval-form"&&ek&&(
-          <EvalForm key={patient.id+"|"+ek+"|"+formSeq} template={db.templates[ek]} col={EVAL_COLORS[ek]} initialData={bootDraft||editRec?.data||null}
+          <EvalForm evalKey={ek} savedData={editRec?.data||null} key={patient.id+"|"+ek+"|"+formSeq} template={db.templates[ek]} col={EVAL_COLORS[ek]} initialData={bootDraft||editRec?.data||null}
             restoreDirty={!!bootDraft}
             onDraft={onDraft}
             onScoreChange={setScoreDisplay}
@@ -2701,11 +2943,12 @@ function ContentPanel({db,persist,getDb,patient,isTablet,onBackToList,goBackRef,
             leaveRef={evalFormLeaveRef}
             useConfirm={useConfirm}
             onSave={(data,isAuto)=>{
+              const wasEdit=!!editRec;
               if(!saveRec(ek,data,editRec?.id??null,isAuto)) return false;
               evalFormDirtyRef.current=false;
               closeForm();
               if(isAuto){
-                showToast("입력 중이던 내용이 자동저장됐습니다",5000);
+                showToast(wasEdit?"✅ 수정한 내용을 저장했습니다":"입력 중이던 내용이 자동저장됐습니다",5000);
               } else if(showToast){
                 const nextMap={"BBS":"10mWT","10mWT":"BBS"};
                 const nextEval=nextMap[ek]||null;
@@ -2978,8 +3221,28 @@ function Toast({data,onAction}){
   );
 }
 
-function ConfirmDialog({msg, onYes, onNo, okOnly}){
+// choices가 있으면 [값, 문구, 종류(primary·danger·plain)] 버튼을 세로로 놓는다. 뒤로가기는 아무것도 고르지 않은 것(null)이다.
+function ConfirmDialog({msg, onYes, onNo, okOnly, choices, onChoose}){
   if(!msg) return null;
+  if(choices){
+    const look={
+      primary:{border:"none",background:"#2563eb",color:"#fff",fontWeight:700},
+      danger:{border:"1.5px solid #fca5a5",background:"#fff",color:"#dc2626",fontWeight:700},
+      plain:{border:"1.5px solid #e2e8f0",background:"#f8fafc",color:"#475569",fontWeight:600},
+    };
+    return(
+      <div style={{position:"fixed",inset:0,zIndex:9999,display:"flex",alignItems:"center",justifyContent:"center",background:"rgba(0,0,0,0.45)"}}>
+        <div id="choice-dialog" style={{background:"#fff",borderRadius:"14px",padding:"24px 22px",maxWidth:"320px",width:"90%",boxShadow:"0 8px 32px rgba(0,0,0,0.18)"}}>
+          <div style={{fontSize:"15px",fontWeight:600,color:"#1e293b",marginBottom:"20px",lineHeight:1.6,textAlign:"center",whiteSpace:"pre-wrap"}}>{msg}</div>
+          <div style={{display:"flex",flexDirection:"column",gap:"8px"}}>
+            {choices.map(([value,label,kind])=>(
+              <button key={value} onClick={()=>onChoose(value)} style={{padding:"12px",borderRadius:"9px",fontSize:"14px",cursor:"pointer",...look[kind||"plain"]}}>{label}</button>
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+  }
   return(
     <div style={{position:"fixed",inset:0,zIndex:9999,display:"flex",alignItems:"center",justifyContent:"center",background:"rgba(0,0,0,0.45)"}}>
       <div style={{background:"#fff",borderRadius:"14px",padding:"24px 22px",maxWidth:"320px",width:"90%",boxShadow:"0 8px 32px rgba(0,0,0,0.18)"}}>
@@ -3015,7 +3278,7 @@ function screenMatchesPatient(screen, patient){
 function screenWantsContent(s){
   if(!s) return false;
   if(s.mobileView==="content") return true;
-  return s.rv==="eval-form"||s.rv==="eval-history"||s.rv==="date-view"||!!s.dirty;
+  return s.rv==="eval-form"||s.rv==="eval-view"||s.rv==="eval-history"||s.rv==="date-view"||!!s.dirty;
 }
 
 function App(){
@@ -3035,6 +3298,12 @@ function App(){
   const contentGoBackRef=React.useRef(null);
   const [showReleaseNotes,setShowReleaseNotes]=useState(false);
   const [showBackupMenu,setShowBackupMenu]=useState(false);
+  const [fileBackupAt,setFileBackupAt]=useState(()=>readTimeKey(FILE_BACKUP_KEY));
+  const onFileBackup=(when)=>{
+    try{ localStorage.setItem(FILE_BACKUP_KEY,when.toISOString()); }catch(e){}
+    setFileBackupAt(when.getTime());
+  };
+  const backup=React.useMemo(()=>backupStatus(db,fileBackupAt),[db,fileBackupAt]);
   const [showUpdateBanner,setShowUpdateBanner]=useState(()=>{
     const seen=localStorage.getItem("pt_seen_version");
     // 처음 방문자(seen===null): 팝업 없이 현재 버전 저장
@@ -3100,14 +3369,16 @@ function App(){
       contentDirectNavRef.current("eval-form",{ek:nextEval,editRec:null});
     }
   };
-  const useConfirm=(msg,okOnly)=>new Promise(res=>{
+  // 두 번째 값: true면 확인 버튼 하나, {choices}면 여러 선택지(고른 값 또는 null을 돌려준다).
+  const useConfirm=(msg,opt)=>new Promise(res=>{
     const close=(answer)=>{
       const cleared={msg:null,onYes:null,onNo:null};
       confirmStateRef.current=cleared;
       setConfirmState(cleared);
       res(answer);
     };
-    const state={msg,okOnly:!!okOnly,onYes:()=>close(true),onNo:()=>close(false)};
+    const choices=opt&&opt.choices||null;
+    const state={msg,okOnly:opt===true,choices,onChoose:close,onYes:()=>close(true),onNo:()=>close(choices?null:false)};
     confirmStateRef.current=state;
     setConfirmState(state);
   });
@@ -3241,7 +3512,7 @@ function App(){
   requestBackRef.current=()=>{ stepBackRef.current(); };
   useEffect(()=>{
     const s=bootNav;
-    const restored=!!(s&&s.patientId&&(s.mobileView==="content"||s.rv==="eval-form"||s.rv==="eval-history"||s.rv==="date-view"||s.dirty));
+    const restored=!!(s&&s.patientId&&(s.mobileView==="content"||s.rv==="eval-form"||s.rv==="eval-view"||s.rv==="eval-history"||s.rv==="date-view"||s.dirty));
     if(restored) showToast("이전에 작성하던 화면을 복원했습니다", 4000);
     if(dataRecovery==="latest"||dataRecovery==="prev"){
       useConfirm("저장된 데이터를 읽을 수 없어 앱 안의 "+(dataRecovery==="latest"?"최신":"이전")+" 복사본으로 복구했습니다.\n\n최근 기록이 빠지지 않았는지 확인하고, 파일 백업을 받아 주세요.", true);
@@ -3253,13 +3524,13 @@ function App(){
   useEffect(()=>{
     if(isTablet) return;
     const s=screenRef.current||bootNav;
-    if(s && (s.rv==="eval-form"||s.rv==="eval-history"||s.rv==="date-view"||s.dirty) && mobileViewRef.current!=="content"){
+    if(s && (s.rv==="eval-form"||s.rv==="eval-view"||s.rv==="eval-history"||s.rv==="date-view"||s.dirty) && mobileViewRef.current!=="content"){
       setMobileViewSync("content");
     }
   },[isTablet]);
   return(
     <div className="layout-shell">
-      <ConfirmDialog msg={confirmState.msg} onYes={confirmState.onYes} onNo={confirmState.onNo} okOnly={confirmState.okOnly}/>
+      <ConfirmDialog msg={confirmState.msg} onYes={confirmState.onYes} onNo={confirmState.onNo} okOnly={confirmState.okOnly} choices={confirmState.choices} onChoose={confirmState.onChoose}/>
       <Toast data={toastData} onAction={handleToastAction}/>
 
       {/* 백업·복원 선택. 파일 선택창은 누른 순간 바로 열어야 하므로, 닫으면서 같은 클릭 안에서 실행한다. */}
@@ -3274,6 +3545,7 @@ function App(){
               <button onClick={()=>{setShowBackupMenu(false);document.dispatchEvent(new CustomEvent("backup-export"));}} style={{display:"flex",flexDirection:"column",gap:"3px",textAlign:"left",background:"#eff6ff",border:"1.5px solid #bfdbfe",borderRadius:"12px",padding:"14px 16px",cursor:"pointer",WebkitTapHighlightColor:"transparent"}}>
                 <span style={{fontSize:"16px",fontWeight:800,color:"#1d4ed8"}}>⬇ 백업</span>
                 <span style={{fontSize:"12px",color:"#475569"}}>이 기기의 기록을 파일로 저장해요</span>
+                <span style={{fontSize:"12px",color:backup.needed?"#dc2626":"#64748b",fontWeight:600}}>{fileBackupAt==null?"아직 파일로 백업한 기록이 없어요":`마지막 ${backupLabel(fileBackupAt)}`}</span>
               </button>
               <button onClick={()=>{setShowBackupMenu(false);document.dispatchEvent(new CustomEvent("backup-import"));}} style={{display:"flex",flexDirection:"column",gap:"3px",textAlign:"left",background:"#f0fdf4",border:"1.5px solid #bbf7d0",borderRadius:"12px",padding:"14px 16px",cursor:"pointer",WebkitTapHighlightColor:"transparent"}}>
                 <span style={{fontSize:"16px",fontWeight:800,color:"#15803d"}}>⬆ 복원</span>
@@ -3293,9 +3565,24 @@ function App(){
             <div style={{display:"flex",flexDirection:"column",gap:"18px"}}>
               <div>
                 <div style={{display:"flex",alignItems:"center",gap:"8px",marginBottom:"8px"}}>
-                  <span style={{background:"#2563eb",color:"#fff",borderRadius:"6px",padding:"2px 9px",fontSize:"12px",fontWeight:700}}>v8.27</span>
-                  <span style={{fontSize:"11px",color:"#94a3b8"}}>2026.12.03</span>
+                  <span style={{background:"#2563eb",color:"#fff",borderRadius:"6px",padding:"2px 9px",fontSize:"12px",fontWeight:700}}>v8.28</span>
+                  <span style={{fontSize:"11px",color:"#94a3b8"}}>2026.12.29</span>
                   <span style={{background:"#dcfce7",color:"#16a34a",borderRadius:"5px",padding:"1px 7px",fontSize:"11px",fontWeight:600}}>최신</span>
+                </div>
+                <ul style={{paddingLeft:"16px",display:"flex",flexDirection:"column",gap:"5px"}}>
+                  <li style={{fontSize:"13px",color:"#334155"}}>지난 기록은 열람 화면으로 먼저 열려요. ‘수정’을 눌러야 바꿀 수 있고, 고치다 나가면 저장할지 버릴지 물어봐요</li>
+                  <li style={{fontSize:"13px",color:"#334155"}}>BBS 0점·56점, MMT 일괄 적용은 이미 넣은 값이 바뀔 때 먼저 물어봐요</li>
+                  <li style={{fontSize:"13px",color:"#334155"}}>BBS·FGA·FOG-Q에 빈 문항이 있으면 저장할 때 알려 주고, 기록에 ‘3/14 문항’처럼 표시해요</li>
+                  <li style={{fontSize:"13px",color:"#334155"}}>기록 목록 위에서 점수와 보행속도가 어떻게 변했는지 볼 수 있어요</li>
+                  <li style={{fontSize:"13px",color:"#334155"}}>오른쪽 위에 파일로 백업한 날짜를 보여 줘요(이번 버전부터 기록). 7일이 지나면 환자 목록에서 알려 줘요</li>
+                  <li style={{fontSize:"13px",color:"#334155"}}>타이머로 재는 동안 화면이 꺼지지 않아요</li>
+                  <li style={{fontSize:"13px",color:"#334155"}}>BBS의 ‘검사일’ 글자가 세로로 꺾이던 것을 고쳤어요</li>
+                </ul>
+              </div>
+              <div>
+                <div style={{display:"flex",alignItems:"center",gap:"8px",marginBottom:"8px"}}>
+                  <span style={{background:"#64748b",color:"#fff",borderRadius:"6px",padding:"2px 9px",fontSize:"12px",fontWeight:700}}>v8.27</span>
+                  <span style={{fontSize:"11px",color:"#94a3b8"}}>2026.12.03</span>
                 </div>
                 <ul style={{paddingLeft:"16px",display:"flex",flexDirection:"column",gap:"5px"}}>
                   <li style={{fontSize:"13px",color:"#334155"}}>기립경사훈련: 각도와 경과 시간을 목록에서 고르지 않고 직접 입력해요</li>
@@ -3486,7 +3773,9 @@ function App(){
               <div style={{fontSize:"13px",color:"#64748b",lineHeight:1.6}}>앱이 업데이트되었어요.<br/>주요 변경사항을 확인해보세요.</div>
             </div>
               <ul style={{paddingLeft:"18px",marginBottom:"20px",display:"flex",flexDirection:"column",gap:"6px"}}>
-              <li style={{fontSize:"13px",color:"#334155"}}>기립경사훈련 각도와 경과 시간을 직접 입력해요</li>
+              <li style={{fontSize:"13px",color:"#334155"}}>지난 기록은 열람만 되고, ‘수정’을 눌러야 바뀌어요</li>
+              <li style={{fontSize:"13px",color:"#334155"}}>기록 목록에서 점수·보행속도 변화를 바로 볼 수 있어요</li>
+              <li style={{fontSize:"13px",color:"#334155"}}>빈 문항이 있으면 알려 주고, 파일 백업 날짜를 보여 줘요</li>
             </ul>
             <div style={{display:"flex",gap:"8px"}}>
               <button onClick={()=>{setShowUpdateBanner(false);localStorage.setItem("pt_seen_version",APP_VERSION);setShowReleaseNotes(true);}} style={{flex:1,background:"#f1f5f9",color:"#475569",border:"none",borderRadius:"10px",padding:"11px",fontSize:"13px",fontWeight:600,cursor:"pointer"}}>자세히 보기</button>
@@ -3518,24 +3807,14 @@ function App(){
           </div>
           {(!isTablet||mobileView!=="content")&&(
           <div style={{display:"flex",flexDirection:"column",alignItems:"flex-end"}}>
-            {(()=>{
-              const d=localStorage.getItem("pt_eval_backup_date");
-              const bt=localStorage.getItem("pt_eval_backup_time");
-              if(!d) return <span style={{fontSize:"9px",color:"#ef4444",fontWeight:600}}>백업 없음</span>;
-              const today=localDateStr();
-              const days=Math.floor((new Date(today)-new Date(d))/(1000*60*60*24));
-              const color=days>=7?"#ef4444":days>=3?"#f59e0b":"#94a3b8";
-              const timeStr=bt?new Date(bt).toLocaleTimeString("ko-KR",{hour:"2-digit",minute:"2-digit"}):"";
-              const label=days===0?`오늘 ${timeStr}`.trim():days===1?`어제 ${timeStr}`.trim():`${days}일 전`;
-              return <span style={{fontSize:"9px",color,fontWeight:600}}>마지막 백업 {label}</span>;
-            })()}
+            <span id="backup-label" style={{fontSize:"9px",color:backup.needed?"#ef4444":"#94a3b8",fontWeight:600}}>{backupLabel(fileBackupAt)}</span>
           </div>
           )}
         </div>
       </div>
       <div className="main-area">
         <div className="panel-left" style={!isTablet&&mobileView==="content"?{display:"none"}:{}}>
-          <PatientListPanel db={db} persist={persist} getDb={getDb} beforeLeave={beforeLeave} onPatientsRemoved={onPatientsRemoved} selectedPatient={patient} onSelect={selectPatient} useConfirm={useConfirm} dismissRef={dismissRef}/>
+          <PatientListPanel db={db} persist={persist} getDb={getDb} beforeLeave={beforeLeave} onPatientsRemoved={onPatientsRemoved} selectedPatient={patient} onSelect={selectPatient} useConfirm={useConfirm} dismissRef={dismissRef} backup={backup} onFileBackup={onFileBackup}/>
         </div>
         <div className="panel-right" style={!isTablet&&mobileView==="list"?{display:"none"}:{display:"block",flex:1,overflow:"hidden"}}>
           <ContentPanel db={db} persist={persist} getDb={getDb} leaveFormRef={leaveFormRef} patient={patient} isTablet={isTablet} onBackToList={leaveChart} goBackRef={contentGoBackRef} directNavRef={contentDirectNavRef} useConfirm={useConfirm} showToast={showToast} initialNav={bootNav} onScreen={onScreen} requestBackRef={requestBackRef} onDraft={onDraft}/>
@@ -3545,7 +3824,8 @@ function App(){
   );
 }
 
-function EvalForm({template,col,initialData,onSave,dirtyRef,leaveRef,useConfirm,onScoreChange,onDraft,restoreDirty}){
+// savedData: 수정 중인 기록의 저장된 값. 새 기록이면 null.
+function EvalForm({evalKey,savedData,template,col,initialData,onSave,dirtyRef,leaveRef,useConfirm,onScoreChange,onDraft,restoreDirty}){
   const todayStr=localDateStr();
   const buildInit=()=>{
     const init={};
@@ -3717,6 +3997,8 @@ function EvalForm({template,col,initialData,onSave,dirtyRef,leaveRef,useConfirm,
   const timerRefs=React.useRef({});
   const trialTouch=React.useRef({active:false,moved:false,suppressClick:false});
 
+  useWakeLock(bbsTimer.running||fgaTimer.running||Object.values(timers).some(t=>t.running));
+
   const startAtRef=React.useRef({}); // 측정 중인 시행의 시작 시각
   // 시작 버튼은 시간 칸이 비어 있을 때만 나온다. 항상 0초부터 잰다.
   const startTimer=(id)=>{
@@ -3834,6 +4116,18 @@ function EvalForm({template,col,initialData,onSave,dirtyRef,leaveRef,useConfirm,
   const handleSave=async()=>{
     setSaveTried(true);
     if(Object.keys(startAtRef.current).length&&!(await confirmRunning())) return;
+    const progress=scoreProgress(evalKey,fdRef.current);
+    if(progress&&progress.missing.length){
+      const left=progress.missing.length;
+      const answer=await useConfirm(
+        `아직 고르지 않은 문항이 있습니다.\n${left===progress.count?"모든 문항":itemRanges(progress.missing)+"번"} (${left}문항)`,
+        {choices:[["go","빈 문항으로 가기","primary"],["save","이대로 저장","plain"]]});
+      if(answer==="go") setTimeout(()=>{
+        const el=document.getElementById("eval-item-"+progress.missing[0]);
+        if(el) el.scrollIntoView({block:"start"});
+      },50);
+      if(answer!=="save") return;
+    }
     const final=buildFinal();
     // 검사일 미입력 시 오늘 날짜로 자동 채움
     if(final.date===undefined||final.date==="") final.date=localDateStr();
@@ -3841,8 +4135,18 @@ function EvalForm({template,col,initialData,onSave,dirtyRef,leaveRef,useConfirm,
   };
   // 폼을 떠나기 전(뒤로가기·다른 환자 선택·이어서 버튼)에 부른다.
   const handleLeave=async()=>{
-    if(Object.keys(startAtRef.current).length&&!(await confirmRunning())) return "stay";
+    const wasRunning=Object.keys(startAtRef.current).length>0;
+    if(wasRunning&&!(await confirmRunning())) return "stay";
     if(!(dirtyRef&&dirtyRef.current)) return "clean";
+    // 저장된 기록을 고치던 중이면 원래 기록을 덮어쓰기 전에 묻는다. 새 기록은 지금처럼 자동저장한다.
+    // 타이머 질문에서 이미 "기록하고 저장"을 골랐으면 다시 묻지 않는다.
+    if(savedData&&!wasRunning){
+      if(JSON.stringify(buildFinal())===JSON.stringify(savedData)) return "discard";
+      const answer=await useConfirm("저장된 기록을 수정했습니다.\n바뀐 내용을 저장할까요?",
+        {choices:[["save","저장","primary"],["discard","버리기","danger"],["stay","계속 수정","plain"]]});
+      if(answer==="discard") return "discard";
+      if(answer!=="save") return "stay";
+    }
     if(onSave(buildFinal(),true)) return "saved";
     const leave=await useConfirm("저장하지 못했습니다.\n기기의 저장 공간이 부족할 수 있습니다.\n\n저장하지 않고 나갈까요?\n\"아니오\"를 누르면 입력한 화면에 남습니다.");
     return leave?"discard":"stay";
@@ -4019,7 +4323,15 @@ function EvalForm({template,col,initialData,onSave,dirtyRef,leaveRef,useConfirm,
             return{...prev,"_mmt":d};
           });
           // 그룹 전체 일괄 적용
-          const applyAll=(gi,side,val)=>{
+          // 이미 넣은 값이 바뀔 때만 먼저 묻는다.
+          const applyAll=async(gi,side,val)=>{
+            const cur=fdRef.current["_mmt"]||{};
+            let changed=0;
+            MMT_SECTIONS[gi].sections.forEach((sec,si)=>sec.rows.forEach((_,ri)=>{
+              const v=cur[gi+"_"+si+"_"+ri]?.[side];
+              if(v!==undefined&&v!==null&&v!==""&&String(v)!==val) changed++;
+            }));
+            if(changed&&!(await useConfirm(`${gi===0?"상지":"하지"} ${side==="right"?"Right":"Left"}에 입력한 값 ${changed}개가 모두 ${val}(으)로 바뀝니다.\n계속할까요?`))) return;
             markDirty();
             editFd(prev=>{
               const d={...(prev["_mmt"]||{})};
@@ -4134,7 +4446,7 @@ function EvalForm({template,col,initialData,onSave,dirtyRef,leaveRef,useConfirm,
               {BBS_ITEMS.map((item,ri)=>{
                 const selected=scores[ri];
                 return(
-                  <div key={ri} style={{marginBottom:"20px"}}>
+                  <div key={ri} id={"eval-item-"+ri} style={{marginBottom:"20px",scrollMarginTop:"10px"}}>
                     <div style={{fontSize:"14px",fontWeight:800,color:"#3b1d8a",marginBottom:"8px",padding:"8px 12px",background:"#ede9ff",borderRadius:"8px",borderLeft:"4px solid #8b5cf6",lineHeight:1.4}}>{item.label}</div>
                     {item.opts.map(([score,desc])=>{
                       const on=selected===score;
@@ -4187,7 +4499,7 @@ function EvalForm({template,col,initialData,onSave,dirtyRef,leaveRef,useConfirm,
               {FGA_ITEMS.map((item,ri)=>{
                 const selected=scores[ri];
                 return(
-                  <div key={ri} style={{marginBottom:"20px"}}>
+                  <div key={ri} id={"eval-item-"+ri} style={{marginBottom:"20px",scrollMarginTop:"10px"}}>
                     <div style={{fontSize:"15px",fontWeight:800,color:dark,marginBottom:"4px",padding:"8px 12px",background:"#dcfce7",borderRadius:"8px",borderLeft:`4px solid ${accent}`,lineHeight:1.4}}>{item.label}</div>
                     <div style={{fontSize:"11px",color:"#475569",padding:"5px 12px 8px",background:"#f8fafc",borderRadius:"6px",marginBottom:"6px",lineHeight:1.6}}>{item.instruction}</div>
                     {item.opts.map(([score,desc])=>{
@@ -4248,7 +4560,7 @@ function EvalForm({template,col,initialData,onSave,dirtyRef,leaveRef,useConfirm,
               {FOGQ_ITEMS.map((item,ri)=>{
                 const selected=scores[ri];
                 return(
-                  <div key={ri} style={{marginBottom:"20px"}}>
+                  <div key={ri} id={"eval-item-"+ri} style={{marginBottom:"20px",scrollMarginTop:"10px"}}>
                     <div style={{fontSize:"15px",fontWeight:800,color:dark,marginBottom:"6px",padding:"8px 12px",background:"#ffedd5",borderRadius:"8px",borderLeft:`4px solid ${accent}`,lineHeight:1.5}}>{item.label}</div>
                     {item.opts.map(([score,desc])=>{
                       const on=selected===score;
@@ -4446,23 +4758,31 @@ function EvalForm({template,col,initialData,onSave,dirtyRef,leaveRef,useConfirm,
 
         if(field.type==="date"){
           const isBBS = template?.fields?.some(f=>f.type==="bbs_full");
+          // 모든 문항을 최저점·최고점으로 채운다. 이미 고른 점수가 바뀔 때만 먼저 묻는다.
+          const fillBbs=async(pick,label)=>{
+            const next=BBS_ITEMS.map(pick);
+            const cur=fdRef.current["_bbs"]||[];
+            const changed=next.filter((v,i)=>cur[i]!==null&&cur[i]!==undefined&&cur[i]!==v).length;
+            if(changed&&!(await useConfirm(`이미 고른 문항 ${changed}개의 점수가 바뀌어 총점이 ${label}이 됩니다.\n계속할까요?`))) return;
+            markDirty();
+            editFd(prev=>({...prev,"_bbs":next}));
+          };
           return(
             <div key={field.id} style={{...S.fieldRow, opacity: disabled ? 0.35 : 1, pointerEvents: disabled ? "none" : "auto"}}>
-              <div style={{display:"flex",alignItems:"center",gap:"8px"}}>
-                <label style={S.fieldLabel}>{field.label}</label>
-                <input style={{border:`1.5px solid ${saveTried&&!fd[field.id]?"#f87171":"#e2e8f0"}`,borderRadius:"9px",padding:"6px 10px",outline:"none",color:"#475569",fontSize:"14px",fontWeight:400,background:"#fff",cursor:"pointer"}} type="date" value={fd[field.id]||""} onChange={e=>{markDirty();setF(field.id,e.target.value);}} required/>
-                <div style={{flex:1}}/>
+              <div style={{display:"flex",alignItems:"center",gap:"8px",flexWrap:"wrap"}}>
+                <label style={{...S.fieldLabel,whiteSpace:"nowrap",flexShrink:0}}>{field.label}</label>
+                <input style={{border:`1.5px solid ${saveTried&&!fd[field.id]?"#f87171":"#e2e8f0"}`,borderRadius:"9px",padding:isBBS?"6px 6px":"6px 10px",outline:"none",color:"#475569",fontSize:"14px",fontWeight:400,background:"#fff",cursor:"pointer"}} type="date" value={fd[field.id]||""} onChange={e=>{markDirty();setF(field.id,e.target.value);}} required/>
                 {isBBS&&(
-                  <>
-                    <button onClick={()=>{markDirty();editFd(prev=>({...prev,"_bbs":BBS_ITEMS.map(item=>item.opts[item.opts.length-1][0])}));}}
-                      style={{padding:"6px 14px",borderRadius:"9px",border:"1.5px solid #fca5a5",background:"#fef2f2",color:"#dc2626",fontSize:"13px",fontWeight:700,cursor:"pointer",whiteSpace:"nowrap",flexShrink:0}}>
+                  <div style={{display:"flex",gap:"6px",marginLeft:"auto"}}>
+                    <button onClick={()=>fillBbs(item=>item.opts[item.opts.length-1][0],"0점")}
+                      style={{padding:"6px 10px",borderRadius:"9px",border:"1.5px solid #fca5a5",background:"#fef2f2",color:"#dc2626",fontSize:"13px",fontWeight:700,cursor:"pointer",whiteSpace:"nowrap",flexShrink:0}}>
                       0점
                     </button>
-                    <button onClick={()=>{markDirty();editFd(prev=>({...prev,"_bbs":BBS_ITEMS.map(item=>item.opts[0][0])}));}}
-                      style={{padding:"6px 14px",borderRadius:"9px",border:"1.5px solid #93c5fd",background:"#eff6ff",color:"#1d4ed8",fontSize:"13px",fontWeight:700,cursor:"pointer",whiteSpace:"nowrap",flexShrink:0}}>
+                    <button onClick={()=>fillBbs(item=>item.opts[0][0],"56점")}
+                      style={{padding:"6px 10px",borderRadius:"9px",border:"1.5px solid #93c5fd",background:"#eff6ff",color:"#1d4ed8",fontSize:"13px",fontWeight:700,cursor:"pointer",whiteSpace:"nowrap",flexShrink:0}}>
                       56점
                     </button>
-                  </>
+                  </div>
                 )}
               </div>
             </div>
